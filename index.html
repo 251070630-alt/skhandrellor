@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cat's Cradle — Interactive String Art</title>
+    <meta name="description" content="Interactive cat's cradle string animation using hand tracking and glowing neon laser strings.">
+
+    <!-- p5.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+
+    <!-- MediaPipe Hands via CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #060618;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        /* ---- Loading Overlay ---- */
+        #loading-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 1000;
+            background: radial-gradient(ellipse at center, #0c0c30 0%, #040410 100%);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transition: opacity 1s ease;
+        }
+
+        #loading-overlay.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .loader-title {
+            font-size: 2.2rem;
+            color: #00f0ff;
+            text-shadow: 0 0 20px #00f0ff88, 0 0 60px #00f0ff44;
+            letter-spacing: 8px;
+            text-transform: uppercase;
+            margin-bottom: 30px;
+            animation: pulse-glow 2s ease-in-out infinite;
+        }
+
+        .loader-sub {
+            color: #ff00ff99;
+            font-size: 0.8rem;
+            letter-spacing: 4px;
+            margin-bottom: 40px;
+            text-transform: uppercase;
+        }
+
+        .loader-ring {
+            width: 80px;
+            height: 80px;
+            border: 3px solid transparent;
+            border-top: 3px solid #00f0ff;
+            border-right: 3px solid #ff00ff;
+            border-bottom: 3px solid #ffee00;
+            border-radius: 50%;
+            animation: spin 0.9s linear infinite;
+            box-shadow: 0 0 30px #00f0ff44, inset 0 0 30px #ff00ff22;
+        }
+
+        .loader-status {
+            margin-top: 28px;
+            color: #556688;
+            font-size: 0.78rem;
+            letter-spacing: 2px;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        @keyframes pulse-glow {
+            0%, 100% { text-shadow: 0 0 20px #00f0ff88, 0 0 60px #00f0ff44; }
+            50% { text-shadow: 0 0 35px #00f0ffcc, 0 0 90px #00f0ff66, 0 0 130px #ff00ff44; }
+        }
+
+        /* ---- CRT Scanline Overlay ---- */
+        #crt-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 40;
+            pointer-events: none;
+            background: repeating-linear-gradient(
+                to bottom,
+                transparent 0px,
+                transparent 2px,
+                rgba(0, 0, 0, 0.08) 2px,
+                rgba(0, 0, 0, 0.08) 4px
+            );
+            mix-blend-mode: multiply;
+        }
+
+        /* Vignette */
+        #vignette {
+            position: fixed;
+            inset: 0;
+            z-index: 39;
+            pointer-events: none;
+            background: radial-gradient(
+                ellipse at center,
+                transparent 50%,
+                rgba(4, 4, 16, 0.6) 100%
+            );
+        }
+
+        canvas.p5Canvas {
+            display: block;
+        }
+
+        #input-video {
+            display: none;
+        }
+
+        #info-badge {
+            position: fixed;
+            bottom: 18px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(6, 6, 24, 0.8);
+            backdrop-filter: blur(14px);
+            border: 1px solid rgba(0, 240, 255, 0.15);
+            border-radius: 30px;
+            padding: 10px 28px;
+            color: #6688aa;
+            font-size: 0.72rem;
+            letter-spacing: 2px;
+            z-index: 50;
+            user-select: none;
+            transition: opacity 0.6s ease;
+            text-transform: uppercase;
+        }
+
+        #fps-counter {
+            position: fixed;
+            top: 14px;
+            right: 18px;
+            color: #00f0ff55;
+            font-size: 0.68rem;
+            letter-spacing: 1.5px;
+            z-index: 50;
+            font-family: monospace;
+        }
+
+        #hand-status {
+            position: fixed;
+            top: 14px;
+            left: 18px;
+            color: #ff00ff55;
+            font-size: 0.68rem;
+            letter-spacing: 1.5px;
+            z-index: 50;
+            font-family: monospace;
+            transition: color 0.3s ease;
+        }
+
+        #hand-status.active {
+            color: #00ff8888;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Loading -->
+    <div id="loading-overlay">
+        <div class="loader-title">Cat's Cradle</div>
+        <div class="loader-sub">Laser String Edition</div>
+        <div class="loader-ring"></div>
+        <div class="loader-status">Initializing hand tracking…</div>
+    </div>
+
+    <!-- CRT Scanlines -->
+    <div id="crt-overlay"></div>
+    <div id="vignette"></div>
+
+    <!-- Hidden video for MediaPipe -->
+    <video id="input-video" playsinline></video>
+
+    <!-- HUD -->
+    <div id="fps-counter">-- FPS</div>
+    <div id="hand-status">NO HANDS</div>
+    <div id="info-badge">Show both hands to weave laser strings ✦</div>
+
+    <script>
+    /* ================================================================
+       CONFIGURATION
+       ================================================================ */
+    const CONFIG = {
+        FINGERTIPS: [4, 8, 12, 16, 20],
+        ALL_LANDMARKS: Array.from({ length: 21 }, (_, i) => i),
+
+        COLORS: {
+            cyan:    [0, 240, 255],
+            magenta: [255, 0, 255],
+            yellow:  [255, 240, 0],
+            white:   [255, 255, 255],
+        },
+
+        // Background — deep midnight blue
+        BG_COLOR: [6, 6, 26],
+
+        // Glow
+        BASE_GLOW: 20,
+        MAX_GLOW: 60,
+        LASER_GLOW: 45,
+
+        // String physics
+        MIN_THICKNESS: 1.0,
+        MAX_THICKNESS: 4.5,
+        LASER_CORE: 0.4,      // ratio of core to outer beam
+        STRETCH_RANGE: 420,
+
+        // Joint dot sizes
+        FINGERTIP_RADIUS: 7,
+        JOINT_RADIUS: 3,
+
+        // Smoothing
+        SMOOTHING: 0.42,
+
+        // Touch threshold for explosion
+        TOUCH_DISTANCE: 40,
+
+        // Explosion particles
+        EXPLOSION_COUNT: 25,
+        EXPLOSION_SPEED: 8,
+    };
+
+    /* ================================================================
+       STATE
+       ================================================================ */
+    let hands;
+    let camera;
+    let videoElement;
+    let latestResults = null;
+    let isTracking = false;
+    let prevLandmarks = [null, null];
+    let frameCount_ = 0;
+    let lastFpsTime = 0;
+    let displayFps = 0;
+    let canvasW, canvasH;
+    let particles = [];
+
+    // Track which finger pairs are currently touching (to avoid repeat explosions)
+    let touchState = [false, false, false, false, false];
+
+    // Ambient floating particles for atmosphere
+    let ambientParticles = [];
+
+    /* ================================================================
+       p5.js SKETCH
+       ================================================================ */
+    function setup() {
+        canvasW = windowWidth;
+        canvasH = windowHeight;
+        createCanvas(canvasW, canvasH);
+        pixelDensity(1);
+
+        // Seed ambient particles
+        for (let i = 0; i < 60; i++) {
+            ambientParticles.push({
+                x: random(canvasW),
+                y: random(canvasH),
+                vx: random(-0.3, 0.3),
+                vy: random(-0.2, -0.6),
+                size: random(1, 2.5),
+                alpha: random(20, 60),
+                col: random([CONFIG.COLORS.cyan, CONFIG.COLORS.magenta, CONFIG.COLORS.yellow]),
+            });
+        }
+
+        initMediaPipe();
+    }
+
+    function windowResized() {
+        canvasW = windowWidth;
+        canvasH = windowHeight;
+        resizeCanvas(canvasW, canvasH);
+    }
+
+    function draw() {
+        // --- FPS ---
+        frameCount_++;
+        const now = millis();
+        if (now - lastFpsTime > 500) {
+            displayFps = Math.round(frameCount_ / ((now - lastFpsTime) / 1000));
+            frameCount_ = 0;
+            lastFpsTime = now;
+            document.getElementById('fps-counter').textContent = displayFps + ' FPS';
+        }
+
+        // --- Deep midnight blue background ---
+        background(CONFIG.BG_COLOR[0], CONFIG.BG_COLOR[1], CONFIG.BG_COLOR[2]);
+
+        // Subtle radial gradient center glow
+        drawBackgroundGlow();
+
+        // Ambient floating particles
+        drawAmbientParticles();
+
+        // No video feed rendered — clean UI
+
+        if (!latestResults || !latestResults.multiHandLandmarks) {
+            updateExplosionParticles();
+            return;
+        }
+
+        const handsData = latestResults.multiHandLandmarks;
+        const handedness = latestResults.multiHandedness;
+
+        // Update hand status HUD
+        const statusEl = document.getElementById('hand-status');
+        if (handsData.length === 0) {
+            statusEl.textContent = 'NO HANDS';
+            statusEl.classList.remove('active');
+        } else if (handsData.length === 1) {
+            statusEl.textContent = '1 HAND';
+            statusEl.classList.remove('active');
+        } else {
+            statusEl.textContent = '2 HANDS ✦ LINKED';
+            statusEl.classList.add('active');
+        }
+
+        if (handsData.length === 0) {
+            updateExplosionParticles();
+            return;
+        }
+
+        // Separate left / right
+        let leftHand = null;
+        let rightHand = null;
+
+        for (let i = 0; i < handsData.length; i++) {
+            const label = handedness[i].label;
+            if (label === 'Right') {
+                leftHand = smoothLandmarks(handsData[i], 0);
+            } else {
+                rightHand = smoothLandmarks(handsData[i], 1);
+            }
+        }
+
+        // Draw hand silhouettes (skeleton + joints)
+        const allHands = [leftHand, rightHand].filter(Boolean);
+        for (const hand of allHands) {
+            drawHandSilhouette(hand);
+            drawJoints(hand);
+        }
+
+        // Draw laser strings + cross-web if both hands detected
+        if (leftHand && rightHand) {
+            drawLaserStrings(leftHand, rightHand);
+            drawCradleWeb(leftHand, rightHand);
+            detectTouchExplosions(leftHand, rightHand);
+        } else {
+            // Reset touch state if only one hand
+            touchState = [false, false, false, false, false];
+        }
+
+        // Update & draw explosion particles
+        updateExplosionParticles();
+    }
+
+    /* ================================================================
+       BACKGROUND EFFECTS
+       ================================================================ */
+    function drawBackgroundGlow() {
+        // Subtle center glow
+        const ctx = drawingContext;
+        const gradient = ctx.createRadialGradient(
+            canvasW / 2, canvasH / 2, 0,
+            canvasW / 2, canvasH / 2, canvasW * 0.6
+        );
+        gradient.addColorStop(0, 'rgba(15, 15, 60, 0.5)');
+        gradient.addColorStop(0.5, 'rgba(8, 8, 35, 0.2)');
+        gradient.addColorStop(1, 'rgba(6, 6, 26, 0)');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, canvasW, canvasH);
+    }
+
+    function drawAmbientParticles() {
+        const ctx = drawingContext;
+        for (const p of ambientParticles) {
+            p.x += p.vx;
+            p.y += p.vy;
+
+            // Wrap around
+            if (p.y < -10) { p.y = canvasH + 10; p.x = random(canvasW); }
+            if (p.x < -10) p.x = canvasW + 10;
+            if (p.x > canvasW + 10) p.x = -10;
+
+            ctx.shadowBlur = 6;
+            ctx.shadowColor = `rgba(${p.col[0]},${p.col[1]},${p.col[2]},0.4)`;
+
+            noStroke();
+            fill(p.col[0], p.col[1], p.col[2], p.alpha);
+            ellipse(p.x, p.y, p.size, p.size);
+        }
+        ctx.shadowBlur = 0;
+    }
+
+    /* ================================================================
+       SMOOTHING
+       ================================================================ */
+    function smoothLandmarks(raw, idx) {
+        const s = CONFIG.SMOOTHING;
+        if (!prevLandmarks[idx]) {
+            prevLandmarks[idx] = raw.map(l => ({ x: l.x, y: l.y, z: l.z }));
+            return prevLandmarks[idx];
+        }
+        const smoothed = raw.map((l, i) => ({
+            x: prevLandmarks[idx][i].x * s + l.x * (1 - s),
+            y: prevLandmarks[idx][i].y * s + l.y * (1 - s),
+            z: prevLandmarks[idx][i].z * s + l.z * (1 - s),
+        }));
+        prevLandmarks[idx] = smoothed;
+        return smoothed;
+    }
+
+    /* ================================================================
+       DRAWING — HAND SILHOUETTE (visible skeleton, no video)
+       ================================================================ */
+    function drawHandSilhouette(landmarks) {
+        const ctx = drawingContext;
+
+        // Draw a subtle filled polygon for the palm region
+        const palmIndices = [0, 1, 5, 9, 13, 17];
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = 'rgba(100, 120, 255, 0.15)';
+
+        fill(20, 20, 60, 25);
+        stroke(60, 80, 140, 20);
+        strokeWeight(1);
+        beginShape();
+        for (const idx of palmIndices) {
+            vertex(landmarks[idx].x * canvasW, landmarks[idx].y * canvasH);
+        }
+        endShape(CLOSE);
+
+        ctx.shadowBlur = 0;
+    }
+
+    /* ================================================================
+       DRAWING — JOINTS
+       ================================================================ */
+    function drawJoints(landmarks) {
+        const ctx = drawingContext;
+
+        // Draw bone connections first
+        const BONES = [
+            [0,1],[1,2],[2,3],[3,4],
+            [0,5],[5,6],[6,7],[7,8],
+            [5,9],[9,10],[10,11],[11,12],
+            [9,13],[13,14],[14,15],[15,16],
+            [13,17],[17,18],[18,19],[19,20],
+            [0,17]
+        ];
+
+        for (const [a, b] of BONES) {
+            const la = landmarks[a];
+            const lb = landmarks[b];
+            const col = fingerColor(a);
+
+            ctx.shadowBlur = 8;
+            ctx.shadowColor = `rgba(${col[0]},${col[1]},${col[2]},0.35)`;
+
+            stroke(col[0], col[1], col[2], 55);
+            strokeWeight(1.8);
+            line(la.x * canvasW, la.y * canvasH, lb.x * canvasW, lb.y * canvasH);
+        }
+        ctx.shadowBlur = 0;
+
+        // Draw joint dots
+        for (let i = 0; i < landmarks.length; i++) {
+            const lm = landmarks[i];
+            const sx = lm.x * canvasW;
+            const sy = lm.y * canvasH;
+            const isTip = CONFIG.FINGERTIPS.includes(i);
+            const r = isTip ? CONFIG.FINGERTIP_RADIUS : CONFIG.JOINT_RADIUS;
+            const col = fingerColor(i);
+
+            // Outer glow
+            ctx.shadowBlur = isTip ? CONFIG.MAX_GLOW : CONFIG.BASE_GLOW;
+            ctx.shadowColor = `rgba(${col[0]},${col[1]},${col[2]},0.9)`;
+
+            noStroke();
+            fill(col[0], col[1], col[2], 220);
+            ellipse(sx, sy, r * 2, r * 2);
+
+            // Bright core for fingertips
+            if (isTip) {
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = `rgba(255,255,255,0.6)`;
+                fill(255, 255, 255, 200);
+                ellipse(sx, sy, r * 0.7, r * 0.7);
+
+                // Extra outer ring pulse
+                noFill();
+                stroke(col[0], col[1], col[2], 40 + 20 * Math.sin(millis() * 0.005 + i));
+                strokeWeight(1);
+                ellipse(sx, sy, r * 3.5, r * 3.5);
+            }
+        }
+
+        ctx.shadowBlur = 0;
+    }
+
+    /* ================================================================
+       DRAWING — LASER BEAM STRINGS
+       ================================================================ */
+    function drawLaserStrings(leftHand, rightHand) {
+        const ctx = drawingContext;
+        const tips = CONFIG.FINGERTIPS;
+        const gradientColors = [
+            CONFIG.COLORS.cyan,
+            CONFIG.COLORS.magenta,
+            CONFIG.COLORS.yellow,
+            CONFIG.COLORS.cyan,
+            CONFIG.COLORS.magenta,
+        ];
+
+        for (let i = 0; i < tips.length; i++) {
+            const lIdx = tips[i];
+            const rIdx = tips[i];
+
+            const lx = leftHand[lIdx].x * canvasW;
+            const ly = leftHand[lIdx].y * canvasH;
+            const rx = rightHand[rIdx].x * canvasW;
+            const ry = rightHand[rIdx].y * canvasH;
+
+            const d = dist(lx, ly, rx, ry);
+            const stretch = constrain(d / CONFIG.STRETCH_RANGE, 0, 1);
+
+            const baseCol = gradientColors[i];
+
+            // --- LASER BEAM: 3-layer rendering ---
+
+            // Slight sag for physicality
+            const sagAmount = lerp(30, 2, stretch);
+            const mx = (lx + rx) / 2;
+            const my = (ly + ry) / 2 + sagAmount;
+
+            // Layer 1: Wide outer glow
+            const outerWidth = lerp(CONFIG.MAX_THICKNESS * 3, CONFIG.MAX_THICKNESS * 1.5, stretch);
+            ctx.shadowBlur = CONFIG.LASER_GLOW;
+            ctx.shadowColor = `rgba(${baseCol[0]},${baseCol[1]},${baseCol[2]},0.7)`;
+
+            stroke(baseCol[0], baseCol[1], baseCol[2], lerp(60, 20, stretch));
+            strokeWeight(outerWidth);
+            noFill();
+            beginShape();
+            vertex(lx, ly);
+            quadraticVertex(mx, my, rx, ry);
+            endShape();
+
+            // Layer 2: Main beam
+            const mainWidth = lerp(CONFIG.MAX_THICKNESS, CONFIG.MIN_THICKNESS, stretch);
+            ctx.shadowBlur = CONFIG.LASER_GLOW * 0.7;
+            ctx.shadowColor = `rgba(${baseCol[0]},${baseCol[1]},${baseCol[2]},0.9)`;
+
+            const beamAlpha = lerp(255, 100, stretch);
+            stroke(baseCol[0], baseCol[1], baseCol[2], beamAlpha);
+            strokeWeight(mainWidth);
+            noFill();
+            beginShape();
+            vertex(lx, ly);
+            quadraticVertex(mx, my, rx, ry);
+            endShape();
+
+            // Layer 3: Bright white-hot core
+            const coreWidth = mainWidth * CONFIG.LASER_CORE;
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = `rgba(255,255,255,0.5)`;
+
+            stroke(255, 255, 255, lerp(200, 50, stretch));
+            strokeWeight(Math.max(coreWidth, 0.5));
+            noFill();
+            beginShape();
+            vertex(lx, ly);
+            quadraticVertex(mx, my, rx, ry);
+            endShape();
+
+            // Laser flicker: subtle random brightness modulation
+            if (random() > 0.85) {
+                ctx.shadowBlur = CONFIG.LASER_GLOW * 1.5;
+                ctx.shadowColor = `rgba(${baseCol[0]},${baseCol[1]},${baseCol[2]},0.4)`;
+                stroke(baseCol[0], baseCol[1], baseCol[2], 30);
+                strokeWeight(outerWidth * 1.3);
+                noFill();
+                beginShape();
+                vertex(lx, ly);
+                quadraticVertex(mx, my, rx, ry);
+                endShape();
+            }
+
+            // Traveling energy pulse along the beam
+            const pulseT = (millis() * 0.002 + i * 0.4) % 1;
+            const px = bezierPoint(lx, mx, mx, rx, pulseT);
+            const py = bezierPoint(ly, my, my, ry, pulseT);
+            ctx.shadowBlur = 25;
+            ctx.shadowColor = `rgba(255,255,255,0.8)`;
+            noStroke();
+            fill(255, 255, 255, 150);
+            ellipse(px, py, 4, 4);
+            fill(baseCol[0], baseCol[1], baseCol[2], 80);
+            ellipse(px, py, 10, 10);
+        }
+
+        ctx.shadowBlur = 0;
+    }
+
+    /* ================================================================
+       DRAWING — CRADLE WEB (Cross-connections)
+       ================================================================ */
+    function drawCradleWeb(leftHand, rightHand) {
+        const ctx = drawingContext;
+        const tips = CONFIG.FINGERTIPS;
+
+        for (let i = 0; i < tips.length; i++) {
+            for (let j = i + 1; j < tips.length; j++) {
+                const a = leftHand[tips[i]];
+                const b = rightHand[tips[j]];
+
+                const ax = a.x * canvasW;
+                const ay = a.y * canvasH;
+                const bx = b.x * canvasW;
+                const by = b.y * canvasH;
+
+                const d = dist(ax, ay, bx, by);
+                if (d > CONFIG.STRETCH_RANGE * 1.1) continue;
+
+                const stretch = constrain(d / CONFIG.STRETCH_RANGE, 0, 1);
+                const alpha = lerp(35, 3, stretch);
+
+                const t = (i + j) / (tips.length * 2);
+                const col = [
+                    lerp(CONFIG.COLORS.cyan[0], CONFIG.COLORS.magenta[0], t),
+                    lerp(CONFIG.COLORS.cyan[1], CONFIG.COLORS.magenta[1], t),
+                    lerp(CONFIG.COLORS.cyan[2], CONFIG.COLORS.magenta[2], t),
+                ];
+
+                // Outer glow
+                ctx.shadowBlur = 12;
+                ctx.shadowColor = `rgba(${Math.round(col[0])},${Math.round(col[1])},${Math.round(col[2])},0.3)`;
+
+                stroke(col[0], col[1], col[2], alpha);
+                strokeWeight(lerp(1.8, 0.3, stretch));
+
+                const sag = lerp(20, 2, stretch);
+                const mx = (ax + bx) / 2;
+                const my = (ay + by) / 2 + sag;
+
+                noFill();
+                beginShape();
+                vertex(ax, ay);
+                quadraticVertex(mx, my, bx, by);
+                endShape();
+
+                // Thin core
+                stroke(255, 255, 255, alpha * 0.4);
+                strokeWeight(lerp(0.6, 0.1, stretch));
+                noFill();
+                beginShape();
+                vertex(ax, ay);
+                quadraticVertex(mx, my, bx, by);
+                endShape();
+            }
+        }
+
+        ctx.shadowBlur = 0;
+    }
+
+    /* ================================================================
+       TOUCH DETECTION & EXPLOSION
+       ================================================================ */
+    function detectTouchExplosions(leftHand, rightHand) {
+        const tips = CONFIG.FINGERTIPS;
+        const gradientColors = [
+            CONFIG.COLORS.cyan,
+            CONFIG.COLORS.magenta,
+            CONFIG.COLORS.yellow,
+            CONFIG.COLORS.cyan,
+            CONFIG.COLORS.magenta,
+        ];
+
+        for (let i = 0; i < tips.length; i++) {
+            const lx = leftHand[tips[i]].x * canvasW;
+            const ly = leftHand[tips[i]].y * canvasH;
+            const rx = rightHand[tips[i]].x * canvasW;
+            const ry = rightHand[tips[i]].y * canvasH;
+
+            const d = dist(lx, ly, rx, ry);
+            const isTouching = d < CONFIG.TOUCH_DISTANCE;
+
+            if (isTouching && !touchState[i]) {
+                // EXPLOSION!
+                touchState[i] = true;
+                const cx = (lx + rx) / 2;
+                const cy = (ly + ry) / 2;
+                spawnExplosion(cx, cy, gradientColors[i]);
+            } else if (!isTouching) {
+                touchState[i] = false;
+            }
+
+            // Continuous small sparks while touching
+            if (isTouching && random() > 0.6) {
+                const cx = (lx + rx) / 2 + random(-8, 8);
+                const cy = (ly + ry) / 2 + random(-8, 8);
+                spawnSpark(cx, cy, gradientColors[i]);
+            }
+        }
+    }
+
+    function spawnExplosion(x, y, baseCol) {
+        // Ring of particles radiating outward
+        for (let i = 0; i < CONFIG.EXPLOSION_COUNT; i++) {
+            const angle = (TWO_PI / CONFIG.EXPLOSION_COUNT) * i + random(-0.2, 0.2);
+            const speed = random(2, CONFIG.EXPLOSION_SPEED);
+            const colVariant = random() > 0.3 ? baseCol : CONFIG.COLORS.white;
+
+            particles.push({
+                x, y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed,
+                life: 1.0,
+                decay: random(0.015, 0.035),
+                size: random(2.5, 7),
+                col: [...colVariant],
+                type: 'explosion',
+                trail: [],
+            });
+        }
+
+        // Central flash
+        particles.push({
+            x, y,
+            vx: 0, vy: 0,
+            life: 1.0,
+            decay: 0.06,
+            size: 50,
+            col: [255, 255, 255],
+            type: 'flash',
+            trail: [],
+        });
+
+        // Shockwave ring
+        particles.push({
+            x, y,
+            vx: 0, vy: 0,
+            life: 1.0,
+            decay: 0.04,
+            size: 10,
+            col: [...baseCol],
+            type: 'ring',
+            trail: [],
+        });
+
+        // Cap particles
+        if (particles.length > 500) {
+            particles.splice(0, particles.length - 500);
+        }
+    }
+
+    function spawnSpark(x, y, col) {
+        particles.push({
+            x, y,
+            vx: random(-2, 2),
+            vy: random(-3, 0.5),
+            life: 1.0,
+            decay: random(0.04, 0.08),
+            size: random(1.5, 3.5),
+            col: [...col],
+            type: 'spark',
+            trail: [],
+        });
+
+        if (particles.length > 500) {
+            particles.splice(0, particles.length - 500);
+        }
+    }
+
+    function updateExplosionParticles() {
+        const ctx = drawingContext;
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+
+            if (p.type === 'flash') {
+                // Central bright flash — just fades
+                p.life -= p.decay;
+                if (p.life <= 0) { particles.splice(i, 1); continue; }
+
+                ctx.shadowBlur = 80 * p.life;
+                ctx.shadowColor = `rgba(255,255,255,${p.life})`;
+                noStroke();
+                fill(255, 255, 255, p.life * 120);
+                ellipse(p.x, p.y, p.size * p.life, p.size * p.life);
+                ctx.shadowBlur = 0;
+                continue;
+            }
+
+            if (p.type === 'ring') {
+                // Expanding shockwave ring
+                p.life -= p.decay;
+                p.size += 6;
+                if (p.life <= 0) { particles.splice(i, 1); continue; }
+
+                ctx.shadowBlur = 20 * p.life;
+                ctx.shadowColor = `rgba(${p.col[0]},${p.col[1]},${p.col[2]},${p.life * 0.5})`;
+                noFill();
+                stroke(p.col[0], p.col[1], p.col[2], p.life * 150);
+                strokeWeight(2 * p.life);
+                ellipse(p.x, p.y, p.size, p.size);
+                ctx.shadowBlur = 0;
+                continue;
+            }
+
+            // explosion & spark particles
+            // Store trail
+            p.trail.push({ x: p.x, y: p.y });
+            if (p.trail.length > 6) p.trail.shift();
+
+            p.x += p.vx;
+            p.y += p.vy;
+            p.vy += 0.1; // gravity
+            p.vx *= 0.98; // drag
+            p.life -= p.decay;
+
+            if (p.life <= 0) {
+                particles.splice(i, 1);
+                continue;
+            }
+
+            // Draw trail
+            if (p.trail.length > 1) {
+                for (let t = 0; t < p.trail.length - 1; t++) {
+                    const ta = (t / p.trail.length) * p.life;
+                    stroke(p.col[0], p.col[1], p.col[2], ta * 100);
+                    strokeWeight(p.size * ta * 0.5);
+                    line(p.trail[t].x, p.trail[t].y, p.trail[t + 1].x, p.trail[t + 1].y);
+                }
+            }
+
+            // Draw particle
+            const a = p.life * 255;
+            ctx.shadowBlur = 15 * p.life;
+            ctx.shadowColor = `rgba(${p.col[0]},${p.col[1]},${p.col[2]},${p.life})`;
+            noStroke();
+            fill(p.col[0], p.col[1], p.col[2], a);
+            ellipse(p.x, p.y, p.size * p.life * 1.5, p.size * p.life * 1.5);
+
+            // White core
+            fill(255, 255, 255, a * 0.5);
+            ellipse(p.x, p.y, p.size * p.life * 0.5, p.size * p.life * 0.5);
+        }
+
+        ctx.shadowBlur = 0;
+    }
+
+    /* ================================================================
+       UTILITIES
+       ================================================================ */
+    function fingerColor(landmarkIndex) {
+        if (landmarkIndex <= 4) return CONFIG.COLORS.cyan;
+        if (landmarkIndex <= 8) return CONFIG.COLORS.magenta;
+        if (landmarkIndex <= 12) return CONFIG.COLORS.yellow;
+        if (landmarkIndex <= 16) return CONFIG.COLORS.cyan;
+        return CONFIG.COLORS.magenta;
+    }
+
+    /* ================================================================
+       MEDIAPIPE INITIALIZATION
+       ================================================================ */
+    function initMediaPipe() {
+        videoElement = document.getElementById('input-video');
+
+        hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+        });
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.6,
+        });
+
+        hands.onResults(onResults);
+
+        camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({ image: videoElement });
+            },
+            width: 1280,
+            height: 720,
+        });
+
+        camera.start().then(() => {
+            setTimeout(() => {
+                document.getElementById('loading-overlay').classList.add('hidden');
+            }, 800);
+        }).catch(err => {
+            console.error('Camera error:', err);
+            document.querySelector('.loader-status').textContent =
+                'Camera access denied. Please allow camera and reload.';
+        });
+    }
+
+    function onResults(results) {
+        latestResults = results;
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            if (!isTracking) {
+                isTracking = true;
+                document.getElementById('info-badge').style.opacity = '0.3';
+            }
+        } else {
+            if (isTracking) {
+                isTracking = false;
+                document.getElementById('info-badge').style.opacity = '1';
+                prevLandmarks = [null, null];
+                touchState = [false, false, false, false, false];
+            }
+        }
+    }
+    </script>
+</body>
+</html>
